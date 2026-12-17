@@ -3,7 +3,7 @@
 //! Install:
 //! 1. copy the app (embedded in the setup exe) to `Program Files\ChecksumTool`,
 //! 2. copy the setup exe next to it as `uninstall.exe`,
-//! 3. add "Checksum" to Explorer's right-click menu for every file,
+//! 3. add "Checksum" to Explorer's right-click menu for files and folders,
 //! 4. add the uninstall entry that Settings > Apps lists.
 //!
 //! Uninstall undoes all four. It runs from `uninstall.exe` inside the folder it
@@ -35,9 +35,10 @@ pub const EXIT_FAILED: i32 = 1603;
 pub struct Layout {
     hive: HKEY,
     pub dir: PathBuf,
-    /// Explorer verb for all files. Same key the C# version's install.txt used,
-    /// so installing replaces that entry instead of adding a second one.
-    verb_key: String,
+    /// Explorer "Checksum" entries: for every file (the key the C# version's
+    /// install.txt used, so installing replaces that entry instead of adding a
+    /// second one), and for folders.
+    verb_keys: [String; 2],
     uninstall_key: String,
 }
 
@@ -48,7 +49,10 @@ impl Layout {
         Layout {
             hive: HKEY_LOCAL_MACHINE,
             dir: program_files.join("ChecksumTool"),
-            verb_key: r"Software\Classes\*\shell\checksum".into(),
+            verb_keys: [
+                r"Software\Classes\*\shell\checksum".into(),
+                r"Software\Classes\Directory\shell\checksum".into(),
+            ],
             uninstall_key: r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ChecksumTool"
                 .into(),
         }
@@ -138,11 +142,13 @@ pub fn install(l: &Layout, app_exe: &[u8], setup_exe: &Path) -> io::Result<()> {
     replace_file(&app, |p| std::fs::write(p, app_exe))?;
     replace_file(&l.uninstaller(), |p| std::fs::copy(setup_exe, p).map(drop))?;
 
-    let verb = RegKey::create(l.hive, &l.verb_key)?;
-    verb.set_str(None, "Checksum")?;
-    verb.set_str(Some("Icon"), &format!("{},0", app.display()))?;
-    RegKey::create(l.hive, &format!(r"{}\command", l.verb_key))?
-        .set_str(None, &format!("\"{}\" \"%1\"", app.display()))?;
+    for key in &l.verb_keys {
+        let verb = RegKey::create(l.hive, key)?;
+        verb.set_str(None, "Checksum")?;
+        verb.set_str(Some("Icon"), &format!("{},0", app.display()))?;
+        RegKey::create(l.hive, &format!(r"{key}\command"))?
+            .set_str(None, &format!("\"{}\" \"%1\"", app.display()))?;
+    }
 
     let size_kb = (app_exe.len() as u64 + std::fs::metadata(l.uninstaller())?.len()).div_ceil(1024);
     let entry = RegKey::create(l.hive, &l.uninstall_key)?;
@@ -168,7 +174,9 @@ pub fn install(l: &Layout, app_exe: &[u8], setup_exe: &Path) -> io::Result<()> {
 /// `running_exe` is this program: if it lives in the folder, it is moved out
 /// first (to be deleted at the next restart).
 pub fn uninstall(l: &Layout, running_exe: &Path) -> io::Result<()> {
-    reg_delete_tree(l.hive, &l.verb_key)?;
+    for key in &l.verb_keys {
+        reg_delete_tree(l.hive, key)?;
+    }
     reg_delete_tree(l.hive, &l.uninstall_key)?;
 
     if running_exe.parent().is_some_and(|p| same_path(p, &l.dir)) {
@@ -399,7 +407,12 @@ mod tests {
             TestLayout(Layout {
                 hive: HKEY_CURRENT_USER,
                 dir,
-                verb_key: format!(r"Software\ChecksumToolSetupTest-{tag}\Classes\*\shell\checksum"),
+                verb_keys: [
+                    format!(r"Software\ChecksumToolSetupTest-{tag}\Classes\*\shell\checksum"),
+                    format!(
+                        r"Software\ChecksumToolSetupTest-{tag}\Classes\Directory\shell\checksum"
+                    ),
+                ],
                 uninstall_key: format!(
                     r"Software\ChecksumToolSetupTest-{tag}\Uninstall\ChecksumTool"
                 ),
@@ -409,9 +422,7 @@ mod tests {
 
     impl Drop for TestLayout {
         fn drop(&mut self) {
-            let root = self
-                .0
-                .verb_key
+            let root = self.0.verb_keys[0]
                 .split('\\')
                 .take(2)
                 .collect::<Vec<_>>()
@@ -472,18 +483,14 @@ mod tests {
         );
 
         let app = l.app().display().to_string();
-        assert_eq!(
-            reg_get_str(l.hive, &l.verb_key, "").as_deref(),
-            Some("Checksum")
-        );
-        assert_eq!(
-            reg_get_str(l.hive, &l.verb_key, "Icon"),
-            Some(format!("{app},0"))
-        );
-        assert_eq!(
-            reg_get_str(l.hive, &format!(r"{}\command", l.verb_key), ""),
-            Some(format!("\"{app}\" \"%1\""))
-        );
+        for key in &l.verb_keys {
+            assert_eq!(reg_get_str(l.hive, key, "").as_deref(), Some("Checksum"));
+            assert_eq!(reg_get_str(l.hive, key, "Icon"), Some(format!("{app},0")));
+            assert_eq!(
+                reg_get_str(l.hive, &format!(r"{key}\command"), ""),
+                Some(format!("\"{app}\" \"%1\""))
+            );
+        }
 
         assert_eq!(l.installed_version().as_deref(), Some(VERSION));
         assert_eq!(
@@ -538,7 +545,9 @@ mod tests {
         let _ = std::fs::remove_file(&parked);
 
         assert!(!l.dir.exists(), "install folder removed");
-        assert!(!key_exists(&l.verb_key), "menu entry removed");
+        for key in &l.verb_keys {
+            assert!(!key_exists(key), "menu entry removed: {key}");
+        }
         assert!(!key_exists(&l.uninstall_key), "Settings entry removed");
         assert_eq!(l.installed_version(), None);
     }

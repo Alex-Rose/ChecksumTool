@@ -12,6 +12,28 @@ copy several candidate hashes.
 Double-click any value to copy it to the clipboard (that digest then shows
 green, since the clipboard now holds it). Press Esc to close the window.
 
+Several files
+-------------
+
+Select several files and choose **Checksum**, or right-click a folder: the
+window lists every file (a folder's own files, not its subfolders) with the
+same green and red matching. Explorer offers the menu entry for up to 15
+selected files; for more, use the folder.
+
+Publishing checksums
+--------------------
+
+**Save SHA256SUMS** writes the SHA-256 of every file listed to `SHA256SUMS` in
+their folder, in the format `sha256sum` uses, so others can check a download
+with:
+
+```
+sha256sum -c SHA256SUMS
+```
+
+It asks before replacing an existing `SHA256SUMS`. Files that couldn't be read
+are left out, with a warning.
+
 The clipboard must hold the hex digest (either case). Spaces and line breaks
 around it are ignored.
 
@@ -20,7 +42,7 @@ Install
 
 Run `ChecksumToolSetup.exe` (it asks for administrator rights). It installs to
 `C:\Program Files\ChecksumTool`, adds **Checksum** to the right-click menu of
-every file, and adds **Checksum Tool** to Settings > Apps, where it can be
+files and folders, and adds **Checksum Tool** to Settings > Apps, where it can be
 uninstalled. Running the setup again upgrades or reinstalls, even while a
 Checksum window is open.
 
@@ -36,7 +58,7 @@ build-setup.cmd
 This writes `target\release\ChecksumToolSetup.exe`.
 
 Without the setup, `install.cmd` / `uninstall.cmd` add and remove only the menu
-entry, for a `ChecksumTool.exe` in the same folder (run them elevated).
+entries, for a `ChecksumTool.exe` in the same folder (run them elevated).
 
 Performance
 -----------
