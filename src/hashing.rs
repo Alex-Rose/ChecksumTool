@@ -101,7 +101,17 @@ pub fn open_shared(path: &Path) -> io::Result<File> {
 /// `on_done` runs on a worker thread as soon as each digest is ready, so the
 /// fastest digests are reported before the slowest one finishes. If reading
 /// fails, the error is returned and `on_done` is never called.
-pub fn hash_all<R: Read>(mut reader: R, on_done: impl Fn(Algo, Vec<u8>) + Sync) -> io::Result<()> {
+pub fn hash_all<R: Read>(reader: R, on_done: impl Fn(Algo, Vec<u8>) + Sync) -> io::Result<()> {
+    hash_with(reader, &Algo::ALL, on_done)
+}
+
+/// [`hash_all`] for just the digests in `algos` (verifying a `SHA512SUMS`
+/// needs only SHA-512, which runs well over twice as fast alone).
+pub fn hash_with<R: Read>(
+    mut reader: R,
+    algos: &[Algo],
+    on_done: impl Fn(Algo, Vec<u8>) + Sync,
+) -> io::Result<()> {
     let (pool_tx, pool_rx) = sync_channel::<Vec<u8>>(POOL);
     for _ in 0..POOL {
         pool_tx.send(vec![0; CHUNK]).expect("pool has room");
@@ -109,9 +119,9 @@ pub fn hash_all<R: Read>(mut reader: R, on_done: impl Fn(Algo, Vec<u8>) + Sync) 
     let on_done = &on_done;
 
     std::thread::scope(|s| {
-        let workers: Vec<SyncSender<Msg>> = Algo::ALL
-            .into_iter()
-            .map(|algo| {
+        let workers: Vec<SyncSender<Msg>> = algos
+            .iter()
+            .map(|&algo| {
                 let (tx, rx) = sync_channel::<Msg>(POOL);
                 let pool_tx = pool_tx.clone();
                 s.spawn(move || worker(algo, rx, pool_tx, on_done));
@@ -251,6 +261,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn hash_with_computes_only_the_digests_asked_for() {
+        let buf = data(CHUNK + 5);
+        let want = expected(&buf);
+        let got = Mutex::new(Vec::new());
+        hash_with(&buf[..], &[Algo::Sha512], |a, h| {
+            got.lock().unwrap().push((a, h))
+        })
+        .unwrap();
+        assert_eq!(
+            got.into_inner().unwrap(),
+            vec![(Algo::Sha512, want[3].clone())]
+        );
     }
 
     #[test]

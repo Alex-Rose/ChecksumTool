@@ -5,7 +5,7 @@ default-members = ["."]
 
 [package]
 name = "checksum_tool"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 description = "Explorer context-menu window showing MD5, SHA-1, SHA-256 and SHA-512 of a file"
 license = "MIT"

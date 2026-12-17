@@ -34,6 +34,20 @@ sha256sum -c SHA256SUMS
 It asks before replacing an existing `SHA256SUMS`. Files that couldn't be read
 are left out, with a warning.
 
+Verifying a download
+--------------------
+
+Choose **Checksum** on a checksum list on its own (`SHA256SUMS`, `SHA512SUMS`,
+`MD5SUMS`, `*.sha256`, `*.md5`...) and it checks the files it names instead of
+hashing the list, like `sha256sum -c`: each file shows OK, FAILED, Missing or
+Can't read file, with the expected and actual digests, and a summary line
+underneath. It reads the GNU format (`<hex>  name` and `<hex> *name`) and the
+BSD one (`SHA256 (name) = <hex>`). The algorithm comes from the list's name
+when it names one (`SHA256SUMS`, `x.md5`), otherwise from each digest's length
+(`SHA2SUMS`, `CHECKSUMS`). Lists of algorithms the tool doesn't compute
+(`B2SUMS`, `SHA384SUMS`...), and lists without any checksum line, are hashed
+like any file.
+
 The clipboard must hold the hex digest (either case). Spaces and line breaks
 around it are ignored.
 

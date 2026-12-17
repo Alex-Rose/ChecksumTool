@@ -7,6 +7,10 @@
 //! switch the window to a list with the same colours. "Save SHA256SUMS" writes
 //! the files' SHA-256 digests in `sha256sum` format next to them.
 //!
+//! A checksum list opened on its own (`SHA256SUMS`, `MD5SUMS`, `x.sha256`...)
+//! is verified instead of hashed: each file it names is checked, as
+//! `sha256sum -c` does.
+//!
 //! Plain Win32 (no UI framework), so the window is up as soon as the process
 //! starts. The single-file layout, font, texts and colours follow the WinForms
 //! original.
@@ -28,6 +32,7 @@ use checksum_tool::collect::{self, Role};
 use checksum_tool::format::{self, Grouping};
 use checksum_tool::hashing::{self, Algo};
 use checksum_tool::sums;
+use checksum_tool::verify::{self, Expected};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SGROUPING, LOCALE_STHOUSAND};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -43,12 +48,13 @@ const CF_UNICODETEXT: u32 = 13;
 const SS_LEFTNOWORDWRAP: u32 = 0x0C;
 const SS_NOPREFIX: u32 = 0x80;
 const SS_NOTIFY: u32 = 0x100;
+const SS_CENTERIMAGE: u32 = 0x200;
 
 // Messages to the window. Payloads are boxed; `post` reclaims them if the
 // window is gone.
 const WM_APP_ADD: u32 = WM_APP + 1; // lParam: Box<Vec<OsString>>, paths from another process
 const WM_APP_COLLECTED: u32 = WM_APP + 2; // no more paths will arrive
-const WM_APP_META: u32 = WM_APP + 3; // wParam: id, lParam: Box<Option<Vec<u16>>> (size text, None if unreadable)
+const WM_APP_META: u32 = WM_APP + 3; // wParam: id, lParam: Box<Meta>
 const WM_APP_LOADING: u32 = WM_APP + 4; // wParam: id
 const WM_APP_HASH: u32 = WM_APP + 5; // wParam: id, lParam: Box<(Algo, Vec<u8>)>
 const WM_APP_READ_FAILED: u32 = WM_APP + 6; // wParam: id
@@ -104,34 +110,132 @@ const LIST_ALGOS: [Algo; 4] = [Algo::Sha256, Algo::Sha1, Algo::Sha512, Algo::Md5
 fn hash_col(a: Algo) -> usize {
     2 + LIST_ALGOS.iter().position(|&x| x == a).unwrap()
 }
+/// Columns when verifying a checksum list (after name and size).
+const COL_RESULT: usize = 2;
+const COL_EXPECTED: usize = 3;
+const COL_ACTUAL: usize = 4;
+
+fn algo_name(a: Algo) -> &'static str {
+    match a {
+        Algo::Md5 => "MD5",
+        Algo::Sha1 => "SHA-1",
+        Algo::Sha256 => "SHA-256",
+        Algo::Sha512 => "SHA-512",
+    }
+}
+
+fn hex_digits(a: Algo) -> usize {
+    match a {
+        Algo::Md5 => 32,
+        Algo::Sha1 => 40,
+        Algo::Sha256 => 64,
+        Algo::Sha512 => 128,
+    }
+}
+
+fn hex_lower(digest: &[u8]) -> Vec<u16> {
+    utf16(&format::hex_upper(digest).to_ascii_lowercase())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     /// Waiting for its turn.
     Queued,
-    /// Its name and size couldn't be read (missing, a folder, no argument...).
+    /// Its name and size couldn't be read (a folder, no argument, no access...).
     MetaFailed,
+    /// It isn't there.
+    Missing,
     Loading,
     Done,
     /// Reading failed part-way.
     ReadFailed,
 }
 
+/// What the worker found out about a file before hashing it.
+enum Meta {
+    Size(Vec<u16>),
+    Missing,
+    Unreadable,
+}
+
 struct Entry {
     path: PathBuf,
+    /// Shown in the first column: the file name, or the name as a checksum
+    /// list wrote it.
     name: Vec<u16>,
     size: Option<Vec<u16>>,
     stage: Stage,
+    /// The digests to compute.
+    algos: Vec<Algo>,
     hashes: [Option<Vec<u8>>; 4],
+    /// When verifying: the digest the checksum list gives.
+    expected: Option<(Algo, Vec<u8>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Pending,
+    Ok,
+    Failed,
+    Missing,
+    Unreadable,
+}
+
+impl Verdict {
+    fn text(self) -> &'static str {
+        match self {
+            Verdict::Pending => "",
+            Verdict::Ok => "OK",
+            Verdict::Failed => "FAILED",
+            Verdict::Missing => "Missing",
+            Verdict::Unreadable => CANT_READ,
+        }
+    }
+
+    fn color(self) -> Option<COLORREF> {
+        match self {
+            Verdict::Pending => None,
+            Verdict::Ok => Some(GREEN),
+            _ => Some(RED),
+        }
+    }
 }
 
 impl Entry {
     fn finished(&self) -> bool {
         matches!(
             self.stage,
-            Stage::Done | Stage::MetaFailed | Stage::ReadFailed
+            Stage::Done | Stage::MetaFailed | Stage::Missing | Stage::ReadFailed
         )
     }
+
+    /// When verifying: whether the file matches the checksum list.
+    fn verdict(&self) -> Verdict {
+        let Some((algo, want)) = &self.expected else {
+            return Verdict::Pending;
+        };
+        match self.stage {
+            Stage::Missing => Verdict::Missing,
+            Stage::MetaFailed | Stage::ReadFailed => Verdict::Unreadable,
+            Stage::Done if self.hashes[algo.index()].as_ref() == Some(want) => Verdict::Ok,
+            Stage::Done => Verdict::Failed,
+            Stage::Queued | Stage::Loading => Verdict::Pending,
+        }
+    }
+}
+
+/// Verifying a checksum list: a summary line takes the button's place.
+struct Verify {
+    summary: HWND,
+    color: COLORREF,
+    text: String,
+    /// The list's file name, for messages.
+    list_name: String,
+    bad_lines: usize,
+    /// The algorithm of every line, if they all use the same one.
+    algo: Option<Algo>,
+    /// Hex digits of the longest digest in the list.
+    digits: usize,
 }
 
 enum View {
@@ -158,9 +262,10 @@ struct Ui {
     opened: Vec<PathBuf>,
     /// True once no more paths can arrive from other processes.
     collected: bool,
-    jobs: Sender<(usize, PathBuf)>,
+    jobs: Sender<(usize, PathBuf, Vec<Algo>)>,
     /// The clipboard's text as bytes (empty if it isn't a hex string).
     clipboard: Vec<u8>,
+    verify: Option<Verify>,
 }
 
 /// What "Save SHA256SUMS" will write, worked out while the state is borrowed;
@@ -199,8 +304,14 @@ const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
 
+    // A checksum list opened on its own is verified, in a window of its own.
+    let checks = match args.as_slice() {
+        [one] => verify::load(Path::new(one)),
+        _ => None,
+    };
+
     // Hand the paths to a window that's gathering a multi-select, if there is one.
-    let collector = if args.is_empty() {
+    let collector = if args.is_empty() || checks.is_some() {
         None
     } else {
         match collect::join(&collect::pipe_name(), &args) {
@@ -255,12 +366,12 @@ fn main() {
             return;
         }
 
-        let (jobs, rx) = channel::<(usize, PathBuf)>();
+        let (jobs, rx) = channel::<(usize, PathBuf, Vec<Algo>)>();
         let target = hwnd as usize;
         let grouping = user_grouping();
         std::thread::spawn(move || {
-            for (id, path) in rx {
-                hash_file(target, id, &path, &grouping);
+            for (id, path, algos) in rx {
+                hash_file(target, id, &path, &algos, &grouping);
             }
         });
 
@@ -294,28 +405,75 @@ fn main() {
             collected: collector.is_none(),
             jobs,
             clipboard: Vec::new(),
+            verify: None,
         };
         if let Some(text) = read_clipboard(hwnd) {
             ui.clipboard = format::parse_hex(&text);
         }
 
-        // No argument behaves like an unreadable file, as before.
-        let initial: Vec<PathBuf> = if args.is_empty() {
-            vec![PathBuf::new()]
-        } else {
-            args.iter().map(PathBuf::from).collect()
-        };
-        if initial.len() > 1 || initial[0].is_dir() {
+        if let Some(list) = checks {
+            let summary = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                wide("").as_ptr(),
+                WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOPREFIX | SS_CENTERIMAGE,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                null_mut(),
+                hinst,
+                null(),
+            );
+            ShowWindow(save, SW_HIDE);
+            let first = list.entries[0].algo;
+            ui.verify = Some(Verify {
+                summary,
+                color: BLACK,
+                text: String::new(),
+                list_name: Path::new(&args[0])
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                bad_lines: list.bad_lines,
+                algo: list
+                    .entries
+                    .iter()
+                    .all(|e| e.algo == first)
+                    .then_some(first),
+                digits: list
+                    .entries
+                    .iter()
+                    .map(|e| hex_digits(e.algo))
+                    .max()
+                    .unwrap_or(64),
+            });
             ui.view = View::List {
                 lv: listview::create(hwnd, hinst),
                 order: Vec::new(),
             };
+            apply_dpi(&mut ui);
+            resize_for_view(&ui);
+            ui.add_checks(list.entries);
         } else {
-            create_single_view(&mut ui);
+            // No argument behaves like an unreadable file, as before.
+            let initial: Vec<PathBuf> = if args.is_empty() {
+                vec![PathBuf::new()]
+            } else {
+                args.iter().map(PathBuf::from).collect()
+            };
+            if initial.len() > 1 || initial[0].is_dir() {
+                ui.view = View::List {
+                    lv: listview::create(hwnd, hinst),
+                    order: Vec::new(),
+                };
+            } else {
+                create_single_view(&mut ui);
+            }
+            apply_dpi(&mut ui);
+            resize_for_view(&ui);
+            ui.add_paths(initial);
         }
-        apply_dpi(&mut ui);
-        resize_for_view(&ui);
-        ui.add_paths(initial);
 
         UI.with(|u| *u.borrow_mut() = Some(ui));
         AddClipboardFormatListener(hwnd);
@@ -500,6 +658,9 @@ unsafe fn apply_dpi(ui: &mut Ui) {
             wide("Microsoft Sans Serif").as_ptr(),
         );
         SendMessageW(ui.save, WM_SETFONT, font as WPARAM, 0);
+        if let Some(v) = &ui.verify {
+            SendMessageW(v.summary, WM_SETFONT, font as WPARAM, 0);
+        }
         match &ui.view {
             View::Single {
                 captions, values, ..
@@ -525,21 +686,32 @@ unsafe fn apply_dpi(ui: &mut Ui) {
                 let pad = scale(16, dpi);
                 let header = SendMessageW(lv, LVM_GETHEADER, 0, 0) as HWND;
                 let have_columns = SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) > 0;
-                for col in 0..6 {
-                    let (title, width) = match col {
-                        COL_NAME => ("File", scale(220, dpi)),
-                        COL_SIZE => ("Size", scale(110, dpi)),
-                        _ => match LIST_ALGOS[col - 2] {
-                            Algo::Md5 => ("MD5", digest_width(ui.hwnd, font, 32) + pad),
-                            Algo::Sha1 => ("SHA-1", digest_width(ui.hwnd, font, 40) + pad),
-                            Algo::Sha256 => ("SHA-256", digest_width(ui.hwnd, font, 64) + pad),
-                            Algo::Sha512 => ("SHA-512", digest_width(ui.hwnd, font, 128) + pad),
-                        },
-                    };
+                let mut columns = vec![
+                    ("File".to_owned(), scale(220, dpi)),
+                    ("Size".to_owned(), scale(110, dpi)),
+                ];
+                match &ui.verify {
+                    Some(v) => {
+                        let width = digest_width(ui.hwnd, font, v.digits) + pad;
+                        let suffix = v
+                            .algo
+                            .map_or(String::new(), |a| format!(" {}", algo_name(a)));
+                        columns.push(("Result".to_owned(), scale(110, dpi)));
+                        columns.push((format!("Expected{suffix}"), width));
+                        columns.push((format!("Actual{suffix}"), width));
+                    }
+                    None => {
+                        for a in LIST_ALGOS {
+                            let width = digest_width(ui.hwnd, font, hex_digits(a)) + pad;
+                            columns.push((algo_name(a).to_owned(), width));
+                        }
+                    }
+                }
+                for (col, (title, width)) in columns.iter().enumerate() {
                     if have_columns {
-                        listview::set_column_width(lv, col, width);
+                        listview::set_column_width(lv, col, *width);
                     } else {
-                        listview::add_column(lv, col, title, width, col == COL_SIZE);
+                        listview::add_column(lv, col, title, *width, col == COL_SIZE);
                     }
                 }
             }
@@ -566,6 +738,9 @@ unsafe fn layout(ui: &Ui) {
         );
         let by = rc.bottom - m - bh;
         MoveWindow(ui.save, m, by, bw, bh, 1);
+        if let Some(v) = &ui.verify {
+            MoveWindow(v.summary, m, by, (rc.right - 2 * m).max(0), bh, 1);
+        }
         if let View::List { lv, .. } = ui.view {
             MoveWindow(lv, 0, 0, rc.right, (by - m).max(0), 1);
         }
@@ -656,21 +831,29 @@ fn post<T>(hwnd: usize, msg: u32, wparam: usize, payload: Option<Box<T>>) {
 }
 
 /// Background thread, one file at a time: size, then digests.
-fn hash_file(hwnd: usize, id: usize, path: &Path, grouping: &Grouping) {
-    let meta = (!path.as_os_str().is_empty())
-        .then(|| std::fs::metadata(path).ok())
-        .flatten()
-        .filter(|m| m.is_file());
-    let Some(meta) = meta else {
-        post::<Option<Vec<u16>>>(hwnd, WM_APP_META, id, Some(Box::new(None)));
-        return;
+fn hash_file(hwnd: usize, id: usize, path: &Path, algos: &[Algo], grouping: &Grouping) {
+    let meta = if path.as_os_str().is_empty() {
+        Err(Meta::Unreadable)
+    } else {
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => Ok(m),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Meta::Missing),
+            _ => Err(Meta::Unreadable),
+        }
+    };
+    let meta = match meta {
+        Ok(m) => m,
+        Err(failed) => {
+            post(hwnd, WM_APP_META, id, Some(Box::new(failed)));
+            return;
+        }
     };
     let size = utf16(&format::format_size(meta.len(), grouping));
-    post(hwnd, WM_APP_META, id, Some(Box::new(Some(size))));
+    post(hwnd, WM_APP_META, id, Some(Box::new(Meta::Size(size))));
     post::<()>(hwnd, WM_APP_LOADING, id, None);
 
     let result = hashing::open_shared(path).and_then(|f| {
-        hashing::hash_all(f, |algo, digest| {
+        hashing::hash_with(f, algos, |algo, digest| {
             post(hwnd, WM_APP_HASH, id, Some(Box::new((algo, digest))))
         })
     });
@@ -698,9 +881,11 @@ impl Ui {
                 path: path.clone(),
                 size: None,
                 stage: Stage::Queued,
+                algos: Algo::ALL.to_vec(),
                 hashes: [None, None, None, None],
+                expected: None,
             });
-            let _ = self.jobs.send((id, path));
+            let _ = self.jobs.send((id, path, Algo::ALL.to_vec()));
             if matches!(self.view, View::List { .. }) {
                 self.insert_row(id);
             }
@@ -711,13 +896,38 @@ impl Ui {
         self.update_save();
     }
 
-    /// Adds entry `id` to the list, keeping rows in name order.
+    /// Adds the files a checksum list names, in its order, each to be hashed
+    /// with just the algorithm it gives.
+    fn add_checks(&mut self, checks: Vec<Expected>) {
+        for check in checks {
+            let id = self.entries.len();
+            self.entries.push(Entry {
+                name: utf16(&check.name),
+                path: check.path.clone(),
+                size: None,
+                stage: Stage::Queued,
+                algos: vec![check.algo],
+                hashes: [None, None, None, None],
+                expected: Some((check.algo, check.digest)),
+            });
+            let _ = self.jobs.send((id, check.path, vec![check.algo]));
+            self.insert_row(id);
+        }
+        self.update_save();
+    }
+
+    /// Adds entry `id` to the list, keeping rows in name order (in list order
+    /// when verifying, as `sha256sum -c` reports).
     fn insert_row(&mut self, id: usize) {
         let View::List { lv, order } = &mut self.view else {
             return;
         };
         let key = sums::sort_key(&self.entries[id].path);
-        let row = order.partition_point(|&other| sums::sort_key(&self.entries[other].path) <= key);
+        let row = if self.verify.is_some() {
+            order.len()
+        } else {
+            order.partition_point(|&other| sums::sort_key(&self.entries[other].path) <= key)
+        };
         order.insert(row, id);
         listview::insert_row(*lv, row, id, &self.entries[id].name);
         self.render(id);
@@ -725,6 +935,7 @@ impl Ui {
 
     /// Shows entry `id` in the current view.
     fn render(&mut self, id: usize) {
+        let verifying = self.verify.is_some();
         let e = &self.entries[id];
         match &mut self.view {
             View::Single { values, colors, .. } => {
@@ -741,7 +952,7 @@ impl Ui {
                 };
                 match e.stage {
                     Stage::Queued => {}
-                    Stage::MetaFailed => {
+                    Stage::MetaFailed | Stage::Missing => {
                         set(SLOT_NAME, &cant, None);
                         set(SLOT_SIZE, &cant, None);
                     }
@@ -772,15 +983,32 @@ impl Ui {
                 let size = match (&e.size, e.stage) {
                     (Some(s), _) => s.clone(),
                     (None, Stage::MetaFailed) => utf16(CANT_READ),
+                    (None, Stage::Missing) if !verifying => utf16(CANT_READ),
                     _ => Vec::new(),
                 };
                 listview::set_text(lv, row, COL_SIZE, &size);
+                if let Some((algo, want)) = &e.expected {
+                    let result = match (e.verdict(), e.stage) {
+                        (Verdict::Pending, Stage::Loading) => "Loading...",
+                        (Verdict::Pending, _) => "Waiting...",
+                        (v, _) => v.text(),
+                    };
+                    listview::set_text(lv, row, COL_RESULT, &utf16(result));
+                    listview::set_text(lv, row, COL_EXPECTED, &hex_lower(want));
+                    let actual = e.hashes[algo.index()]
+                        .as_deref()
+                        .map_or_else(Vec::new, hex_lower);
+                    listview::set_text(lv, row, COL_ACTUAL, &actual);
+                    return;
+                }
                 for a in Algo::ALL {
                     let text = match (&e.hashes[a.index()], e.stage) {
                         (Some(h), _) => utf16(&format::hex_upper(h)),
                         (None, Stage::Queued) => utf16("Waiting..."),
                         (None, Stage::Loading) => utf16("Loading..."),
-                        (None, Stage::MetaFailed | Stage::ReadFailed) => utf16(CANT_READ),
+                        (None, Stage::MetaFailed | Stage::Missing | Stage::ReadFailed) => {
+                            utf16(CANT_READ)
+                        }
                         (None, Stage::Done) => Vec::new(),
                     };
                     listview::set_text(lv, row, hash_col(a), &text);
@@ -803,6 +1031,15 @@ impl Ui {
 
     /// The text colour of a list cell: green or red for a digest, else default.
     fn cell_color(&self, id: usize, col: usize) -> Option<COLORREF> {
+        if self.verify.is_some() {
+            let e = self.entries.get(id)?;
+            let (algo, _) = e.expected.as_ref()?;
+            return match col {
+                COL_RESULT => e.verdict().color(),
+                COL_ACTUAL if e.hashes[algo.index()].is_some() => e.verdict().color(),
+                _ => None,
+            };
+        }
         let algo = *LIST_ALGOS.get(col.checked_sub(2)?)?;
         let h = self.entries.get(id)?.hashes[algo.index()].as_ref()?;
         Some(if *h == self.clipboard { GREEN } else { RED })
@@ -810,6 +1047,16 @@ impl Ui {
 
     fn cell_text(&self, id: usize, col: usize) -> Option<Vec<u16>> {
         let e = self.entries.get(id)?;
+        if let Some((algo, want)) = &e.expected {
+            return match col {
+                COL_NAME => Some(e.name.clone()),
+                COL_SIZE => e.size.clone(),
+                COL_RESULT => Some(utf16(e.verdict().text())).filter(|t| !t.is_empty()),
+                COL_EXPECTED => Some(hex_lower(want)),
+                COL_ACTUAL => e.hashes[algo.index()].as_deref().map(hex_lower),
+                _ => None,
+            };
+        }
         match col {
             COL_NAME => Some(e.name.clone()),
             COL_SIZE => e.size.clone(),
@@ -823,7 +1070,12 @@ impl Ui {
     }
 
     /// The button works once every file is finished and none can still arrive.
-    fn update_save(&self) {
+    /// When verifying, updates the summary line instead.
+    fn update_save(&mut self) {
+        if self.verify.is_some() {
+            self.update_summary();
+            return;
+        }
         let ready = self.collected
             && self.entries.iter().all(Entry::finished)
             && self
@@ -831,6 +1083,65 @@ impl Ui {
                 .iter()
                 .any(|e| e.hashes[Algo::Sha256.index()].is_some());
         unsafe { EnableWindow(self.save, ready as i32) };
+    }
+
+    /// The line under the list when verifying: progress, then the outcome.
+    fn update_summary(&mut self) {
+        let Some(v) = &mut self.verify else {
+            return;
+        };
+        let total = self.entries.len();
+        let count = |want: Verdict| self.entries.iter().filter(|e| e.verdict() == want).count();
+        let pending = count(Verdict::Pending);
+        let ok = count(Verdict::Ok);
+        let (mut text, color) = if pending > 0 {
+            (
+                format!("Checked {} of {total} files...", total - pending),
+                BLACK,
+            )
+        } else if ok == total {
+            let text = match total {
+                1 => "The file is OK".to_owned(),
+                2 => "Both files are OK".to_owned(),
+                _ => format!("All {total} files are OK"),
+            };
+            (text, GREEN)
+        } else {
+            let parts: Vec<String> = [
+                (ok, "OK"),
+                (count(Verdict::Failed), "FAILED"),
+                (count(Verdict::Missing), "missing"),
+                (count(Verdict::Unreadable), "couldn't be read"),
+            ]
+            .iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect();
+            (
+                format!(
+                    "{total} {}: {}",
+                    plural(total, "file", "files"),
+                    parts.join(", ")
+                ),
+                RED,
+            )
+        };
+        if v.bad_lines > 0 {
+            text += &format!(
+                "  ({} in {} {} not a checksum)",
+                plural(v.bad_lines, "1 line", &format!("{} lines", v.bad_lines)),
+                v.list_name,
+                if v.bad_lines == 1 { "is" } else { "are" },
+            );
+        }
+        if text != v.text || color != v.color {
+            unsafe {
+                SetWindowTextW(v.summary, wide(&text).as_ptr());
+                InvalidateRect(v.summary, null(), 1);
+            }
+            v.text = text;
+            v.color = color;
+        }
     }
 
     fn save_plan(&self) -> Option<SavePlan> {
@@ -897,6 +1208,10 @@ fn save_sums(hwnd: HWND) {
     }
 }
 
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { one } else { many }.to_owned()
+}
+
 /// Runs `f` on the UI state. Returns `None` if there is none yet, or if it is
 /// already borrowed (a message re-entered the window procedure).
 fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
@@ -930,10 +1245,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 0
             }
             WM_APP_META => {
-                let size = *Box::from_raw(lparam as *mut Option<Vec<u16>>);
-                update_entry(wparam, |e| match size {
-                    Some(s) => e.size = Some(s),
-                    None => e.stage = Stage::MetaFailed,
+                let meta = *Box::from_raw(lparam as *mut Meta);
+                update_entry(wparam, |e| match meta {
+                    Meta::Size(s) => e.size = Some(s),
+                    Meta::Missing => e.stage = Stage::Missing,
+                    Meta::Unreadable => e.stage = Stage::MetaFailed,
                 });
                 0
             }
@@ -945,7 +1261,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let (algo, digest) = *Box::from_raw(lparam as *mut (Algo, Vec<u8>));
                 update_entry(wparam, |e| {
                     e.hashes[algo.index()] = Some(digest);
-                    if e.hashes.iter().all(Option::is_some) {
+                    if e.algos.iter().all(|a| e.hashes[a.index()].is_some()) {
                         e.stage = Stage::Done;
                     }
                 });
@@ -1022,12 +1338,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_CTLCOLORSTATIC => {
                 let hdc = wparam as HDC;
-                let color = with_ui(|ui| match &ui.view {
-                    View::Single { values, colors, .. } => values
-                        .iter()
-                        .position(|&v| v == lparam as HWND)
-                        .and_then(|i| colors[i]),
-                    View::List { .. } => None,
+                let color = with_ui(|ui| {
+                    if let Some(v) = &ui.verify
+                        && v.summary == lparam as HWND
+                    {
+                        return Some(v.color);
+                    }
+                    match &ui.view {
+                        View::Single { values, colors, .. } => values
+                            .iter()
+                            .position(|&v| v == lparam as HWND)
+                            .and_then(|i| colors[i]),
+                        View::List { .. } => None,
+                    }
                 })
                 .flatten();
                 SetTextColor(hdc, color.unwrap_or_else(|| GetSysColor(COLOR_BTNTEXT)));
