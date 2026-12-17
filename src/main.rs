@@ -7,7 +7,7 @@
 //! starts. Layout, font, texts and colours follow the WinForms original.
 
 #![windows_subsystem = "windows"]
-// The executable keeps the C# app's name, which isn't snake case.
+// The executable is named ChecksumTool, which isn't snake case.
 #![allow(non_snake_case)]
 
 use std::cell::RefCell;
@@ -109,7 +109,7 @@ fn main() {
 
     unsafe {
         let hinst = GetModuleHandleW(null());
-        let class = wide("ChecksumContextWindow");
+        let class = wide("ChecksumTool");
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,

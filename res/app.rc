@@ -15,9 +15,9 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Checksum"
       VALUE "FileVersion", "2.0.0"
-      VALUE "InternalName", "ChecksumContextWindow"
-      VALUE "OriginalFilename", "ChecksumContextWindow.exe"
-      VALUE "ProductName", "ChecksumContextWindow"
+      VALUE "InternalName", "ChecksumTool"
+      VALUE "OriginalFilename", "ChecksumTool.exe"
+      VALUE "ProductName", "Checksum Tool"
       VALUE "ProductVersion", "2.0.0"
     END
   END

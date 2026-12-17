@@ -1,0 +1,19 @@
+[package]
+name = "checksum_tool_setup"
+version = "2.0.0"
+edition = "2024"
+description = "Installs and uninstalls Checksum Tool"
+license = "MIT"
+build = "build.rs"
+
+[[bin]]
+name = "ChecksumToolSetup"
+path = "src/main.rs"
+# Its manifest asks for admin rights; the logic and tests live in lib.rs.
+test = false
+
+[dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+embed-resource = "3.0.12"

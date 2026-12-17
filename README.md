@@ -9,23 +9,31 @@ the download page: the matching digest turns **green**, the others **red**. The
 window rechecks every time the clipboard changes, so you can leave it open and
 copy several candidate hashes.
 
-The clipboard must hold exactly the hex digest (either case, no spaces or line
-breaks).
+The clipboard must hold the hex digest (either case). Spaces and line breaks
+around it are ignored.
 
 Install
 -------
 
+Run `ChecksumToolSetup.exe` (it asks for administrator rights). It installs to
+`C:\Program Files\ChecksumTool`, adds **Checksum** to the right-click menu of
+every file, and adds **Checksum Tool** to Settings > Apps, where it can be
+uninstalled. Running the setup again upgrades or reinstalls, even while a
+Checksum window is open.
+
+For scripted installs: `ChecksumToolSetup.exe /quiet`, and
+`"C:\Program Files\ChecksumTool\uninstall.exe" /uninstall /quiet`.
+
+To build the setup (the app is embedded in it):
+
 ```
-cargo build --release
+build-setup.cmd
 ```
 
-Copy `target\release\ChecksumContextWindow.exe`, `install.cmd` and
-`uninstall.cmd` to a folder (for example `C:\Program Files\ChecksumContext`),
-then run `install.cmd` from an elevated prompt. `uninstall.cmd` removes the
-menu entry.
+This writes `target\release\ChecksumToolSetup.exe`.
 
-The executable keeps the name of the earlier C# version, so it can replace that
-build in place.
+Without the setup, `install.cmd` / `uninstall.cmd` add and remove only the menu
+entry, for a `ChecksumTool.exe` in the same folder (run them elevated).
 
 Performance
 -----------
@@ -54,8 +62,8 @@ Development
 -----------
 
 ```
-cargo test --release
-cargo clippy --release --all-targets
+cargo test --release --workspace
+cargo clippy --release --workspace --all-targets
 ```
 
 History
@@ -75,3 +83,6 @@ port with the same window, texts, layout and colours, and these fixes:
 * A clipboard held open by another program no longer raises an unhandled-exception error.
 * Text stays sharp at display scaling above 100% (per-monitor DPI aware).
 * `install.cmd` quotes the file path, so paths with spaces work.
+* Version 2.0 renames the executable to `ChecksumTool.exe` and adds a setup.
+  The setup takes over version 1's right-click entry (same registry key).
+  Version 1's own folder (`C:\Program Files\ChecksumContext`) is left alone.

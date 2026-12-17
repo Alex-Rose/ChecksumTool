@@ -1,3 +1,8 @@
+[workspace]
+members = [".", "setup"]
+# The setup embeds the app's release build, so it is built separately: see build-setup.cmd.
+default-members = ["."]
+
 [package]
 name = "checksum_tool"
 version = "2.0.0"
@@ -7,8 +12,7 @@ license = "MIT"
 build = "build.rs"
 
 [[bin]]
-# Same executable name as the C# app, so an existing context-menu entry keeps working.
-name = "ChecksumContextWindow"
+name = "ChecksumTool"
 path = "src/main.rs"
 
 [dependencies]

@@ -14,11 +14,20 @@ pub fn hex_upper(bytes: &[u8]) -> String {
     s
 }
 
-/// Clipboard text to bytes, as the original `StringToByteArray` did: every
-/// pair of UTF-16 units must be two hex digits (either case). Anything else
-/// (an odd length, a space, a newline, a `0x` prefix) gives an empty array,
-/// which never equals a digest.
+/// Clipboard text to bytes. Leading and trailing whitespace (spaces, tabs,
+/// line breaks, as copied from a web page or a terminal) is ignored; what's
+/// left must be pairs of hex digits (either case). Anything else (an odd
+/// length, a space inside, a `0x` prefix) gives an empty array, which never
+/// equals a digest.
 pub fn parse_hex(text: &[u16]) -> Vec<u8> {
+    let is_space = |c: &u16| char::from_u32(*c as u32).is_some_and(char::is_whitespace);
+    let start = text.iter().position(|c| !is_space(c)).unwrap_or(text.len());
+    let end = text
+        .iter()
+        .rposition(|c| !is_space(c))
+        .map_or(start, |i| i + 1);
+    let text = &text[start..end];
+
     fn nibble(c: u16) -> Option<u8> {
         match c {
             0x30..=0x39 => Some((c - 0x30) as u8),
@@ -129,9 +138,12 @@ mod tests {
         assert_eq!(parse_hex(&w("")), Vec::<u8>::new());
         // Odd length: Substring threw, so empty.
         assert_eq!(parse_hex(&w("abc")), Vec::<u8>::new());
-        // Whitespace is not trimmed: a copied trailing newline breaks the match.
-        assert_eq!(parse_hex(&w("abcd\r\n")), Vec::<u8>::new());
+        // Surrounding whitespace is ignored, whitespace inside is not.
+        assert_eq!(parse_hex(&w("abcd\r\n")), vec![0xAB, 0xCD]);
+        assert_eq!(parse_hex(&w(" \tabcd \u{a0}\u{3000}")), vec![0xAB, 0xCD]);
+        assert_eq!(parse_hex(&w("ab cd")), Vec::<u8>::new());
         assert_eq!(parse_hex(&w(" abc")), Vec::<u8>::new());
+        assert_eq!(parse_hex(&w(" \r\n ")), Vec::<u8>::new());
         assert_eq!(parse_hex(&w("0xab")), Vec::<u8>::new());
         assert_eq!(parse_hex(&w("zz")), Vec::<u8>::new());
         // Full-width digits are not hex to Convert.ToByte.
