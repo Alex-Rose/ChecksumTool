@@ -1,31 +1,27 @@
+# Three parts:
+#   core/     checksum_core: hashing, checksum lists, SHA256SUMS, and the
+#             platform-neutral window model (session) both front ends drive.
+#   windows/  ChecksumTool.exe (Win32) and its setup.
+#   linux/    checksum-tool (GTK 4) and its Nautilus extension.
+#
+# Every member builds on every platform: a front end built for the other
+# platform is a stub that says so, so `cargo test --workspace` works anywhere.
 [workspace]
-members = [".", "setup"]
-# The setup embeds the app's release build, so it is built separately: see build-setup.cmd.
-default-members = ["."]
+resolver = "3"
+members = ["core", "windows", "windows/setup", "linux"]
+# The setup embeds the app's release build, so it is built separately: see
+# windows/build-setup.cmd.
+default-members = ["core", "windows", "linux"]
 
-[package]
-name = "checksum_tool"
+[workspace.package]
 version = "2.2.0"
 edition = "2024"
-description = "Explorer context-menu window showing MD5, SHA-1, SHA-256 and SHA-512 of a file"
 license = "MIT"
-build = "build.rs"
 
-[[bin]]
-name = "ChecksumTool"
-path = "src/main.rs"
-
-[dependencies]
+[workspace.dependencies]
 md-5 = "0.11.0"
 sha1 = "0.11.0"
 sha2 = "0.11.3"
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
-
-[dev-dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Security_Cryptography"] }
-
-[build-dependencies]
-embed-resource = "3.0.12"
 
 [profile.release]
 lto = "fat"

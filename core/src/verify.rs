@@ -11,7 +11,8 @@
 //! from the tag in BSD lines. Lists of other algorithms (`B2SUMS`,
 //! `SHA384SUMS`...) aren't verified. Blank lines and `#` comments are
 //! skipped; any other line that doesn't parse is counted, not fatal. Names are
-//! relative to the list's own folder (`/` or `\` separators).
+//! relative to the list's own folder, with `/` separators (on Windows, `\`
+//! too).
 
 use std::path::{Path, PathBuf};
 
@@ -139,7 +140,7 @@ pub fn parse(text: &str, base: &Path, only: Option<Algo>) -> ChecksumList {
             .filter(|(_, algo, _)| only.is_none_or(|o| o == *algo))
         {
             Some((name, algo, digest)) => {
-                let path = base.join(name.replace('/', "\\"));
+                let path = resolve(base, &name);
                 list.entries.push(Expected {
                     name,
                     path,
@@ -151,6 +152,17 @@ pub fn parse(text: &str, base: &Path, only: Option<Algo>) -> ChecksumList {
         }
     }
     list
+}
+
+/// Where the file a list names is: `name` relative to the list's folder.
+/// Lists are written with `/`; on Windows, where `\` is the separator, `/` is
+/// turned into it. Elsewhere `\` is an ordinary character in a file name.
+fn resolve(base: &Path, name: &str) -> PathBuf {
+    if cfg!(windows) {
+        base.join(name.replace('/', "\\"))
+    } else {
+        base.join(name)
+    }
 }
 
 fn algo_for_len(hex_len: usize) -> Option<Algo> {
@@ -284,22 +296,23 @@ mod tests {
             "0".repeat(32),
             "F".repeat(128)
         );
-        let list = parse(&text, Path::new(r"C:\rel"), None);
+        let base = Path::new(if cfg!(windows) { r"C:\rel" } else { "/rel" });
+        let list = parse(&text, base, None);
         assert_eq!(list.bad_lines, 0);
-        let got: Vec<(&str, Algo, &Path)> = list
+        let got: Vec<(&str, Algo, PathBuf)> = list
             .entries
             .iter()
-            .map(|e| (e.name.as_str(), e.algo, e.path.as_path()))
+            .map(|e| (e.name.as_str(), e.algo, e.path.clone()))
             .collect();
         assert_eq!(
             got,
             [
-                ("a.txt", Algo::Sha256, Path::new(r"C:\rel\a.txt")),
-                ("bin/b.exe", Algo::Md5, Path::new(r"C:\rel\bin\b.exe")),
+                ("a.txt", Algo::Sha256, base.join("a.txt")),
+                ("bin/b.exe", Algo::Md5, base.join("bin").join("b.exe")),
                 (
                     "name with  two spaces",
                     Algo::Sha512,
-                    Path::new(r"C:\rel\name with  two spaces")
+                    base.join("name with  two spaces")
                 ),
             ]
         );

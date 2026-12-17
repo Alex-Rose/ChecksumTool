@@ -77,16 +77,16 @@ fn item(row: usize, col: usize, text: &mut [u16]) -> LVITEMW {
 }
 
 /// Inserts a row at `row` whose first column is `text`, tagged with `id`.
-pub fn insert_row(lv: HWND, row: usize, id: usize, text: &[u16]) {
-    let mut text: Vec<u16> = text.iter().copied().chain([0]).collect();
+pub fn insert_row(lv: HWND, row: usize, id: usize, text: &str) {
+    let mut text = wide(text);
     let mut it = item(row, 0, &mut text);
     it.mask |= LVIF_PARAM;
     it.lParam = id as LPARAM;
     unsafe { SendMessageW(lv, LVM_INSERTITEMW, 0, &it as *const _ as LPARAM) };
 }
 
-pub fn set_text(lv: HWND, row: usize, col: usize, text: &[u16]) {
-    let mut text: Vec<u16> = text.iter().copied().chain([0]).collect();
+pub fn set_text(lv: HWND, row: usize, col: usize, text: &str) {
+    let mut text = wide(text);
     let it = item(row, col, &mut text);
     unsafe { SendMessageW(lv, LVM_SETITEMTEXTW, row, &it as *const _ as LPARAM) };
 }

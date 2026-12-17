@@ -1,6 +1,5 @@
-//! Text rules carried over from the C# app, kept free of Win32 so they can be
-//! unit-tested. Strings are UTF-16 (`&[u16]`), as Win32 and .NET hold them, so
-//! odd lengths and unpaired surrogates behave exactly as before.
+//! Text rules carried over from the C# app: hex digests, clipboard text and
+//! file sizes.
 
 /// Uppercase hex with no separators: what
 /// `BitConverter.ToString(hash).Replace("-", "")` gave.
@@ -19,20 +18,13 @@ pub fn hex_upper(bytes: &[u8]) -> String {
 /// left must be pairs of hex digits (either case). Anything else (an odd
 /// length, a space inside, a `0x` prefix) gives an empty array, which never
 /// equals a digest.
-pub fn parse_hex(text: &[u16]) -> Vec<u8> {
-    let is_space = |c: &u16| char::from_u32(*c as u32).is_some_and(char::is_whitespace);
-    let start = text.iter().position(|c| !is_space(c)).unwrap_or(text.len());
-    let end = text
-        .iter()
-        .rposition(|c| !is_space(c))
-        .map_or(start, |i| i + 1);
-    let text = &text[start..end];
-
-    fn nibble(c: u16) -> Option<u8> {
+pub fn parse_hex(text: &str) -> Vec<u8> {
+    let text = text.trim().as_bytes();
+    fn nibble(c: u8) -> Option<u8> {
         match c {
-            0x30..=0x39 => Some((c - 0x30) as u8),
-            0x41..=0x46 => Some((c - 0x41 + 10) as u8),
-            0x61..=0x66 => Some((c - 0x61 + 10) as u8),
+            b'0'..=b'9' => Some(c - b'0'),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            b'a'..=b'f' => Some(c - b'a' + 10),
             _ => None,
         }
     }
@@ -49,19 +41,10 @@ pub fn parse_hex(text: &[u16]) -> Vec<u8> {
     out
 }
 
-/// `Path.GetFileName`: everything after the last `\`, `/` or `:`.
-pub fn file_name(path: &[u16]) -> &[u16] {
-    let is_sep = |c: &u16| matches!(*c, 0x5C | 0x2F | 0x3A);
-    match path.iter().rposition(is_sep) {
-        Some(i) => &path[i + 1..],
-        None => path,
-    }
-}
-
-/// Digit grouping as Windows describes it in `LOCALE_SGROUPING`, e.g. `"3;0"`
-/// (groups of 3 throughout) or `"3;2;0"` (Indian: 3, then 2s). A trailing 0
-/// repeats the last size; without one, digits past the listed groups are
-/// left ungrouped.
+/// How the user's locale groups the digits of a number, e.g. groups of 3
+/// throughout, or 3 then 2s (Indian). Each front end reads it from its
+/// platform: `new` takes Windows' `LOCALE_SGROUPING`, `from_c_grouping` the
+/// C library's `localeconv()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grouping {
     pub separator: String,
@@ -70,6 +53,9 @@ pub struct Grouping {
 }
 
 impl Grouping {
+    /// From Windows' `LOCALE_SGROUPING`: `"3;0"` (groups of 3 throughout) or
+    /// `"3;2;0"` (3, then 2s). A trailing 0 repeats the last size; without
+    /// one, digits past the listed groups are left ungrouped.
     pub fn new(separator: &str, sgrouping: &str) -> Self {
         let mut sizes: Vec<usize> = sgrouping
             .split(';')
@@ -78,6 +64,35 @@ impl Grouping {
         let repeat_last = sizes.last() == Some(&0);
         if repeat_last {
             sizes.pop();
+        }
+        let repeat_last = repeat_last && !sizes.is_empty();
+        Self {
+            separator: separator.to_owned(),
+            sizes,
+            repeat_last,
+        }
+    }
+
+    /// From the C library's `localeconv()`: `grouping` lists the group sizes
+    /// from the right; it ends either at its end (the last size repeats), at
+    /// a 0 (likewise) or at `CHAR_MAX` (no more grouping). An empty
+    /// `grouping` or separator means no grouping.
+    pub fn from_c_grouping(separator: &str, grouping: &[u8]) -> Self {
+        let mut sizes = Vec::new();
+        let mut repeat_last = true;
+        for &g in grouping {
+            match g {
+                0 => break,
+                // CHAR_MAX, and negative values where char is signed.
+                0x7F..=0xFF => {
+                    repeat_last = false;
+                    break;
+                }
+                n => sizes.push(n as usize),
+            }
+        }
+        if separator.is_empty() {
+            sizes.clear();
         }
         let repeat_last = repeat_last && !sizes.is_empty();
         Self {
@@ -122,10 +137,6 @@ pub fn format_size(len: u64, g: &Grouping) -> String {
 mod tests {
     use super::*;
 
-    fn w(s: &str) -> Vec<u16> {
-        s.encode_utf16().collect()
-    }
-
     #[test]
     fn hex_is_uppercase_without_separators() {
         assert_eq!(hex_upper(&[0x00, 0xAB, 0x0f, 0xff]), "00AB0FFF");
@@ -134,30 +145,20 @@ mod tests {
 
     #[test]
     fn parse_hex_follows_string_to_byte_array() {
-        assert_eq!(parse_hex(&w("00aBfF")), vec![0x00, 0xAB, 0xFF]);
-        assert_eq!(parse_hex(&w("")), Vec::<u8>::new());
+        assert_eq!(parse_hex("00aBfF"), vec![0x00, 0xAB, 0xFF]);
+        assert_eq!(parse_hex(""), Vec::<u8>::new());
         // Odd length: Substring threw, so empty.
-        assert_eq!(parse_hex(&w("abc")), Vec::<u8>::new());
+        assert_eq!(parse_hex("abc"), Vec::<u8>::new());
         // Surrounding whitespace is ignored, whitespace inside is not.
-        assert_eq!(parse_hex(&w("abcd\r\n")), vec![0xAB, 0xCD]);
-        assert_eq!(parse_hex(&w(" \tabcd \u{a0}\u{3000}")), vec![0xAB, 0xCD]);
-        assert_eq!(parse_hex(&w("ab cd")), Vec::<u8>::new());
-        assert_eq!(parse_hex(&w(" abc")), Vec::<u8>::new());
-        assert_eq!(parse_hex(&w(" \r\n ")), Vec::<u8>::new());
-        assert_eq!(parse_hex(&w("0xab")), Vec::<u8>::new());
-        assert_eq!(parse_hex(&w("zz")), Vec::<u8>::new());
+        assert_eq!(parse_hex("abcd\r\n"), vec![0xAB, 0xCD]);
+        assert_eq!(parse_hex(" \tabcd \u{a0}\u{3000}"), vec![0xAB, 0xCD]);
+        assert_eq!(parse_hex("ab cd"), Vec::<u8>::new());
+        assert_eq!(parse_hex(" abc"), Vec::<u8>::new());
+        assert_eq!(parse_hex(" \r\n "), Vec::<u8>::new());
+        assert_eq!(parse_hex("0xab"), Vec::<u8>::new());
+        assert_eq!(parse_hex("zz"), Vec::<u8>::new());
         // Full-width digits are not hex to Convert.ToByte.
-        assert_eq!(parse_hex(&w("\u{FF11}\u{FF12}")), Vec::<u8>::new());
-    }
-
-    #[test]
-    fn file_name_follows_get_file_name() {
-        assert_eq!(file_name(&w(r"C:\dir\file.iso")), &w("file.iso")[..]);
-        assert_eq!(file_name(&w("C:/dir/file.iso")), &w("file.iso")[..]);
-        assert_eq!(file_name(&w("C:file.iso")), &w("file.iso")[..]);
-        assert_eq!(file_name(&w(r"\\server\share\a b.txt")), &w("a b.txt")[..]);
-        assert_eq!(file_name(&w("plain")), &w("plain")[..]);
-        assert_eq!(file_name(&w(r"C:\dir\")), &w("")[..]);
+        assert_eq!(parse_hex("\u{FF11}\u{FF12}"), Vec::<u8>::new());
     }
 
     #[test]
@@ -184,5 +185,21 @@ mod tests {
 
         let none = Grouping::new("", "0");
         assert_eq!(format_size(123_456, &none), "123456 bytes");
+    }
+
+    #[test]
+    fn c_grouping_follows_localeconv() {
+        // en_US: "\3\3", the last size repeating.
+        let us = Grouping::from_c_grouping(",", &[3, 3]);
+        assert_eq!(format_size(1_234_567, &us), "1,234,567 bytes");
+        // en_IN: 3, then 2s.
+        let indian = Grouping::from_c_grouping(",", &[3, 2]);
+        assert_eq!(format_size(123_456_789, &indian), "12,34,56,789 bytes");
+        // CHAR_MAX: no grouping past the listed groups.
+        let once = Grouping::from_c_grouping(".", &[3, 0x7F]);
+        assert_eq!(format_size(123_456_789, &once), "123456.789 bytes");
+        // The C locale: no separator, no grouping.
+        let c = Grouping::from_c_grouping("", &[]);
+        assert_eq!(format_size(1_234_567, &c), "1234567 bytes");
     }
 }

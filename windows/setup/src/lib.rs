@@ -11,6 +11,9 @@
 //! itself to the temp folder (deleted at the next restart) and then removes
 //! the folder.
 
+// Windows only: on other platforms the library is empty.
+#![cfg(windows)]
+
 use std::ffi::OsStr;
 use std::io;
 use std::os::windows::ffi::OsStrExt;

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Checksum
+Comment=Show and check the MD5, SHA-1, SHA-256 and SHA-512 of files
+# install.sh puts the installed binary's path here.
+Exec=@CHECKSUM_TOOL@ -- %F
+Icon=io.github.checksumtool.ChecksumTool
+Terminal=false
+# Started from the Files right-click menu, not from the app grid.
+NoDisplay=true
+Categories=Utility;

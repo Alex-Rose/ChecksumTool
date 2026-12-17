@@ -1,9 +1,10 @@
 ChecksumTool
 ============
 
-Quickly check files against a hash.
+Quickly check files against a hash, on Windows (Explorer) and Linux (GNOME
+Files, a.k.a. Nautilus).
 
-Right-click any file in Explorer and choose **Checksum**. A small window shows the
+Right-click any file in Explorer or Files and choose **Checksum**. A small window shows the
 file's name, size, MD5, SHA-1, SHA-256 and SHA-512. Copy the expected hash from
 the download page: the matching digest turns **green**, the others **red**. The
 window rechecks every time the clipboard changes, so you can leave it open and
@@ -18,7 +19,7 @@ Several files
 Select several files and choose **Checksum**, or right-click a folder: the
 window lists every file (a folder's own files, not its subfolders) with the
 same green and red matching. Explorer offers the menu entry for up to 15
-selected files; for more, use the folder.
+selected files; for more, use the folder. Files has no such limit.
 
 Publishing checksums
 --------------------
@@ -51,8 +52,12 @@ like any file.
 The clipboard must hold the hex digest (either case). Spaces and line breaks
 around it are ignored.
 
-Install
--------
+On Linux under Wayland (Fedora's default), only the focused window may read
+the clipboard: copy the hash, then click the Checksum window, and it
+rechecks. Under X11 it rechecks at once, as on Windows.
+
+Install on Windows
+------------------
 
 Run `ChecksumToolSetup.exe` (it asks for administrator rights). It installs to
 `C:\Program Files\ChecksumTool`, adds **Checksum** to the right-click menu of
@@ -66,18 +71,43 @@ For scripted installs: `ChecksumToolSetup.exe /quiet`, and
 To build the setup (the app is embedded in it):
 
 ```
-build-setup.cmd
+windows\build-setup.cmd
 ```
 
 This writes `target\release\ChecksumToolSetup.exe`.
 
-Without the setup, `install.cmd` / `uninstall.cmd` add and remove only the menu
-entries, for a `ChecksumTool.exe` in the same folder (run them elevated).
+Without the setup, `windows\install.cmd` / `windows\uninstall.cmd` add and
+remove only the menu entries, for a `ChecksumTool.exe` in the same folder (run
+them elevated).
+
+Install on Linux (Fedora, GNOME Files)
+--------------------------------------
+
+The menu entry is a [nautilus-python](https://gitlab.gnome.org/GNOME/nautilus-python)
+extension, and the window uses GTK 4 and libadwaita:
+
+```
+sudo dnf install nautilus-python gtk4-devel libadwaita-devel
+linux/install.sh
+nautilus -q
+```
+
+`install.sh` builds the release binary and installs, for the current user:
+
+* `~/.local/bin/checksum-tool`,
+* `~/.local/share/nautilus-python/extensions/checksum_tool.py` (the menu entry),
+* a hidden `.desktop` file and an icon, for the window's name and icon.
+
+`nautilus -q` restarts Files so it loads the extension. Set `PREFIX` to
+install elsewhere (`PREFIX=/usr/local`); `linux/uninstall.sh` removes it all.
+`checksum-tool -- <files or folders>` also works from a terminal.
 
 Performance
 -----------
 
-* Plain Win32 window with no runtime to load: the window is up almost at once.
+* On Windows, a plain Win32 window with no runtime to load: the window is up
+  almost at once. On Linux, a GTK 4 window that skips the D-Bus round trip of
+  a single-instance app.
 * The file is read once, in 1 MiB chunks shared by four hashing threads (one
   per digest), so a run takes as long as the slowest digest, not the sum of
   all four. Memory stays at 8 MiB whatever the file size.
@@ -95,15 +125,35 @@ from launch to the last digest shown:
 | Version 2 (Rust) | ~25 ms | 5.8 s |
 
 `cargo run --release --example backend_bench` compares the digest backends
-(RustCrypto, Windows CNG and the local SHA-256) on the current machine.
+(RustCrypto, Windows CNG and the local SHA-256) on a Windows machine.
 
 Development
 -----------
 
 ```
+core/      checksum_core: everything both platforms share. Hashing,
+           checksum lists, SHA256SUMS, and `session`, the window's model:
+           which files, their progress, every text and its colour.
+windows/   ChecksumTool.exe (Win32), its setup, and the .cmd scripts.
+linux/     checksum-tool (GTK 4), the Nautilus extension, install.sh.
+```
+
+A front end only draws what the session says and feeds it the hashing
+thread's events and the clipboard's text, so the two windows behave alike
+and the behaviour is tested once, in `core`.
+
+```
 cargo test --release --workspace
 cargo clippy --release --workspace --all-targets
 ```
+
+Both work on either platform: the other platform's front end builds as a
+stub. To type-check the Windows code from Linux:
+`rustup target add x86_64-pc-windows-gnu`, then
+`cargo clippy --target x86_64-pc-windows-gnu --workspace --all-targets`
+(the resource compiler, `x86_64-w64-mingw32-windres`, comes with
+`mingw64-binutils`; `windows/setup` also needs `CHECKSUM_TOOL_EXE` pointing at
+a built `ChecksumTool.exe`).
 
 History
 -------

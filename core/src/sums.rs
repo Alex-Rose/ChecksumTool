@@ -1,7 +1,9 @@
 //! `SHA256SUMS` export, in the format GNU `sha256sum` writes and checks
 //! (`sha256sum -c SHA256SUMS`): one line per file, lowercase hex, two spaces,
 //! the file's path relative to the folder holding `SHA256SUMS`, with `/`
-//! separators, UTF-8, LF line ends.
+//! separators, UTF-8, LF line ends. A name holding a `\` or a line break is
+//! escaped as `sha256sum` does it: the line starts with `\`, and the name has
+//! `\\`, `\n` and `\r` in their place.
 
 use std::path::{Path, PathBuf};
 
@@ -50,16 +52,31 @@ pub fn export_dir(opened: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// How a file is named in `SHA256SUMS`: relative to `dir` with `/`
-/// separators, or the full path if it isn't inside `dir`.
+/// separators, or the full path if it isn't inside `dir`. (On Windows `\` is
+/// a separator and turns into `/`; elsewhere it's part of a file name.)
 pub fn entry_name(file: &Path, dir: &Path) -> String {
     let relative = file
         .strip_prefix(dir)
         .ok()
         .filter(|r| !r.as_os_str().is_empty());
-    match relative {
-        Some(r) => r.to_string_lossy().replace('\\', "/"),
-        None => file.to_string_lossy().into_owned(),
+    let name = relative.unwrap_or(file).to_string_lossy();
+    if cfg!(windows) && relative.is_some() {
+        name.replace('\\', "/")
+    } else {
+        name.into_owned()
     }
+}
+
+/// One `SHA256SUMS` line, escaped as `sha256sum` does when the name needs it.
+fn sums_line(hex: &str, name: &str) -> String {
+    if !name.contains(['\\', '\n', '\r']) {
+        return format!("{hex}  {name}\n");
+    }
+    let escaped = name
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    format!("\\{hex}  {escaped}\n")
 }
 
 /// The text of `SHA256SUMS` for `(file, sha256)` pairs, sorted by name.
@@ -78,7 +95,7 @@ pub fn format_sums<'a>(
     lines.sort_by_key(|(name, _)| name.to_lowercase());
     lines
         .iter()
-        .map(|(name, hex)| format!("{hex}  {name}\n"))
+        .map(|(name, hex)| sums_line(hex, name))
         .collect()
 }
 
@@ -86,12 +103,18 @@ pub fn format_sums<'a>(
 mod tests {
     use super::*;
 
+    /// A folder path in the platform's form.
+    fn root(name: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" }).join(name)
+    }
+
     #[test]
     fn lines_follow_sha256sum() {
-        let dir = Path::new(r"C:\release");
-        let a = PathBuf::from(r"C:\release\b.zip");
-        let b = PathBuf::from(r"C:\release\A.iso");
-        let c = PathBuf::from(r"C:\release\sub dir\c.txt");
+        let dir = root("release");
+        let dir = dir.as_path();
+        let a = dir.join("b.zip");
+        let b = dir.join("A.iso");
+        let c = dir.join("sub dir").join("c.txt");
         let out = format_sums(
             dir,
             [
@@ -105,14 +128,38 @@ mod tests {
 
     #[test]
     fn files_outside_the_folder_keep_their_full_path() {
+        let other = root("other").join("x.bin");
         assert_eq!(
-            entry_name(Path::new(r"D:\other\x.bin"), Path::new(r"C:\release")),
-            r"D:\other\x.bin"
+            entry_name(&other, &root("release")),
+            other.to_string_lossy()
         );
         assert_eq!(
-            entry_name(Path::new(r"C:\release\x.bin"), Path::new(r"C:\release")),
+            entry_name(&root("release").join("x.bin"), &root("release")),
             "x.bin"
         );
+    }
+
+    #[test]
+    fn names_with_line_breaks_are_escaped() {
+        let dir = root("release");
+        let a = dir.join("two\nlines");
+        let out = format_sums(&dir, [(a.as_path(), &[0xAB][..])]);
+        assert_eq!(out, "\\ab  two\\nlines\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_is_part_of_the_name_on_unix() {
+        let dir = root("release");
+        let a = dir.join(r"a\b.txt");
+        assert_eq!(entry_name(&a, &dir), r"a\b.txt");
+        let digest = [0xAB; 32];
+        let out = format_sums(&dir, [(a.as_path(), &digest[..])]);
+        assert_eq!(out, format!("\\{}  a\\\\b.txt\n", "ab".repeat(32)));
+        // It reads back as the same file.
+        let list = crate::verify::parse(&out, &dir, None);
+        assert_eq!(list.entries[0].path, a);
+        assert_eq!(list.entries[0].digest, digest);
     }
 
     #[test]
@@ -136,7 +183,7 @@ mod tests {
 
     #[test]
     fn a_missing_path_stays_as_given() {
-        let p = PathBuf::from(r"C:\definitely\not\here.bin");
+        let p = root("definitely").join("not").join("here.bin");
         assert_eq!(expand(&p), vec![p]);
     }
 }

@@ -6,11 +6,15 @@
 use std::path::PathBuf;
 
 fn main() {
+    // Built for another platform, the setup is a stub with nothing to embed.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     println!("cargo:rerun-if-env-changed=CHECKSUM_TOOL_EXE");
     let app = std::env::var_os("CHECKSUM_TOOL_EXE")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/release/ChecksumTool.exe")
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/release/ChecksumTool.exe")
         });
     let app = app.canonicalize().unwrap_or_else(|_| {
         panic!(
