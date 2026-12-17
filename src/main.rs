@@ -25,11 +25,13 @@ use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CF_UNICODETEXT: u32 = 13;
 const SS_LEFTNOWORDWRAP: u32 = 0x0C;
 const SS_NOPREFIX: u32 = 0x80;
+const SS_NOTIFY: u32 = 0x100;
 
 // Messages from the background thread.
 const WM_APP_INFO: u32 = WM_APP + 1; // lParam: Box<Info>
@@ -46,6 +48,8 @@ const CANT_READ: &str = "Can't read file";
 
 /// WinForms client size and control positions, in 96-DPI pixels.
 const CLIENT: (i32, i32) = (640, 151);
+/// Space right of the longest digest, matching the captions' left margin.
+const RIGHT_MARGIN: i32 = 12;
 const VALUE_X: i32 = 121;
 const ROW_H: i32 = 13;
 const CAPTION_W: i32 = 105;
@@ -167,7 +171,10 @@ fn main() {
         };
         let stat = wide("STATIC");
         for (i, (caption, _, _, initial)) in ROWS.iter().enumerate() {
-            let child_style = WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP;
+            // SS_NOTIFY makes the labels take mouse clicks (otherwise they pass them to the
+            // window), which turns on the static control's own copy-on-double-click: double-click
+            // a digest to copy it, and the clipboard listener turns it green.
+            let child_style = WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOTIFY;
             ui.captions[i] = CreateWindowExW(
                 0,
                 stat.as_ptr(),
@@ -203,7 +210,7 @@ fn main() {
         let mut rc = RECT {
             left: 0,
             top: 0,
-            right: scale(CLIENT.0, dpi),
+            right: client_width(&ui),
             bottom: scale(CLIENT.1, dpi),
         };
         AdjustWindowRectExForDpi(&mut rc, style, 0, 0, dpi);
@@ -231,10 +238,40 @@ fn main() {
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            // Escape closes the window. Keys only arrive while the window is active,
+            // and checking here catches them whichever part of the window has focus.
+            if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as WPARAM {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+}
+
+/// Client width that shows a whole SHA-512 (128 hex digits) in the label font.
+/// Digits differ in width, so this measures 128 digits using each of the 16
+/// equally often (a real digest lands within a few pixels of that) and adds
+/// two of the widest digit as slack. Never narrower than the original 640 px.
+fn client_width(ui: &Ui) -> i32 {
+    let (typical, widest) = unsafe {
+        let hdc = GetDC(ui.hwnd);
+        let old = SelectObject(hdc, ui.font as HGDIOBJ);
+        let extent = |text: &[u16]| {
+            let mut size = SIZE { cx: 0, cy: 0 };
+            GetTextExtentPoint32W(hdc, text.as_ptr(), text.len() as i32, &mut size);
+            size.cx
+        };
+        let digits: Vec<u16> = "0123456789ABCDEF".encode_utf16().collect();
+        let typical = extent(&digits.repeat(8));
+        let widest = digits.iter().map(|c| extent(std::slice::from_ref(c))).max().unwrap_or(0);
+        SelectObject(hdc, old);
+        ReleaseDC(ui.hwnd, hdc);
+        (typical, widest)
+    };
+    let dpi = ui.dpi;
+    (scale(VALUE_X, dpi) + typical + 2 * widest + scale(RIGHT_MARGIN, dpi)).max(scale(CLIENT.0, dpi))
 }
 
 /// Font and positions for the window's current DPI.

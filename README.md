@@ -9,6 +9,9 @@ the download page: the matching digest turns **green**, the others **red**. The
 window rechecks every time the clipboard changes, so you can leave it open and
 copy several candidate hashes.
 
+Double-click any value to copy it to the clipboard (that digest then shows
+green, since the clipboard now holds it). Press Esc to close the window.
+
 The clipboard must hold the hex digest (either case). Spaces and line breaks
 around it are ignored.
 
@@ -82,6 +85,8 @@ port with the same window, texts, layout and colours, and these fixes:
   other viewers from seeing clipboard changes.
 * A clipboard held open by another program no longer raises an unhandled-exception error.
 * Text stays sharp at display scaling above 100% (per-monitor DPI aware).
+* The window is wide enough to show a whole SHA-512 (version 1's 640 px cut it
+  off).
 * `install.cmd` quotes the file path, so paths with spaces work.
 * Version 2.0 renames the executable to `ChecksumTool.exe` and adds a setup.
   The setup takes over version 1's right-click entry (same registry key).
