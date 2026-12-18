@@ -14,11 +14,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "Checksum"
-      VALUE "FileVersion", "2.2.0"
+      VALUE "FileVersion", "2.3.0"
       VALUE "InternalName", "ChecksumTool"
       VALUE "OriginalFilename", "ChecksumTool.exe"
       VALUE "ProductName", "Checksum Tool"
-      VALUE "ProductVersion", "2.2.0"
+      VALUE "ProductVersion", "2.3.0"
     END
   END
   BLOCK "VarFileInfo"

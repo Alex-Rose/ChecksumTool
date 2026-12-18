@@ -86,7 +86,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "checksum_core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "md-5",
  "sha1",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "checksum_tool"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "checksum_core",
  "embed-resource",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "checksum_tool_linux"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "async-channel",
  "checksum_core",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "checksum_tool_setup"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "embed-resource",
  "windows-sys 0.101.0",
