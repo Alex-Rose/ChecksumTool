@@ -1,17 +1,15 @@
 //! Streaming SHA-256 with a runtime-selected compression function.
 //!
-//! Without SHA-NI, SHA-256 is the slowest of the four digests (about 300 MB/s on
-//! a Comet Lake core with the portable code), so it bounds the whole run. The
-//! portable round function compiled with BMI1/BMI2 enabled (`rorx`, `andn`) is
-//! about 35% faster, but a dependency can't be recompiled per CPU feature. So
-//! the round function is reproduced here (after RustCrypto `sha2`'s unrolled
-//! software backend, MIT/Apache-2.0), compiled twice, and picked at runtime:
+//! The compression function is picked once per hasher:
 //!
-//! * SHA-NI present: `sha2`'s own hardware path (fastest).
-//! * BMI1+BMI2 present (Haswell and later): the local copy built for BMI2.
+//! * SHA-NI present: `sha2`'s hardware path.
+//! * BMI1+BMI2 present: the round function below, built with BMI1/BMI2
+//!   enabled (`rorx`, `andn`); about 35% faster than the portable build.
 //! * otherwise: `sha2`'s portable path.
 //!
-//! Every variant is checked against `sha2::Sha256` in the tests below.
+//! The round function follows RustCrypto `sha2`'s unrolled software backend
+//! (MIT/Apache-2.0). A dependency cannot be built per CPU feature, so it lives
+//! here. Every variant is checked against `sha2::Sha256` in the tests below.
 
 type Compress = fn(&mut [u32; 8], &[[u8; 64]]);
 

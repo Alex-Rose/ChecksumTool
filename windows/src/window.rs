@@ -13,8 +13,7 @@
 //!
 //! What to show comes from `checksum_core::session`; this module only draws
 //! it. Plain Win32 (no UI framework), so the window is up as soon as the
-//! process starts. The single-file layout, font, texts and colours follow the
-//! WinForms original.
+//! process starts.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -427,7 +426,7 @@ fn digest_width(hwnd: HWND, font: HFONT, digits: usize) -> i32 {
 }
 
 /// Client width that shows a whole SHA-512 (128 hex digits) in the
-/// single-file view. Never narrower than the original 640 px.
+/// single-file view. Never narrower than `CLIENT`'s width.
 fn client_width(ui: &Ui) -> i32 {
     let dpi = ui.dpi;
     (scale(VALUE_X, dpi) + digest_width(ui.hwnd, ui.font, 128) + scale(RIGHT_MARGIN, dpi))

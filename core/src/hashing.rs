@@ -1,11 +1,9 @@
 //! One-pass, multi-digest file hashing.
 //!
-//! The original read the file four times, once per digest, one after the other.
-//! Here a single reader streams the file once and hands each chunk to four
-//! threads, one per digest, so a run takes as long as the slowest digest (or the
-//! disk) rather than the sum of all four. Chunks are shared (`Arc`), never
-//! copied, and recycled through a small pool, so memory stays at
-//! `CHUNK * POOL` bytes whatever the file size.
+//! A single reader streams the file once and hands each chunk to one thread
+//! per digest, so a run takes as long as the slowest digest (or the disk).
+//! Chunks are shared (`Arc`), never copied, and recycled through a small pool,
+//! so memory stays at `CHUNK * POOL` bytes whatever the file size.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -79,9 +77,8 @@ enum Msg {
 }
 
 /// Opens `path` for reading only, letting other programs keep reading,
-/// writing or deleting it (the original's `FileMode.Open` asked for write
-/// access, which fails on read-only files and on files another program has
-/// open for writing).
+/// writing or deleting it. Works on read-only files and on files another
+/// program has open for writing.
 pub fn open_shared(path: &Path) -> io::Result<File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);

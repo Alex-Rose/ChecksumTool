@@ -108,11 +108,8 @@ impl Grouping {
     }
 }
 
-/// File size as `"{0:N0} bytes"` would show it in the user's locale.
-///
-/// The original used the custom format `"{0:0,0} bytes"`: same grouping, but
-/// the two `0` placeholders also pad to two digits, so 0 to 9 byte files
-/// showed as "00 bytes" to "09 bytes". That padding is not kept here.
+/// File size as `"{0:N0} bytes"` would show it in the user's locale, with no
+/// zero padding (a 5-byte file is "5 bytes").
 pub fn format_size(len: u64, g: &Grouping) -> String {
     let digits = len.to_string();
     let mut groups: Vec<&str> = Vec::new();

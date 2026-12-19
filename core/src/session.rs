@@ -99,7 +99,7 @@ pub enum Opening {
     /// A checksum list on its own: verify the files it names.
     Verify { list: PathBuf, checks: ChecksumList },
     /// Files and folders to hash. No argument behaves like an unreadable
-    /// file, as the original did.
+    /// file.
     Hash(Vec<PathBuf>),
 }
 
