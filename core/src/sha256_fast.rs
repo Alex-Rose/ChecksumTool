@@ -300,6 +300,35 @@ mod tests {
         }
     }
 
+    fn one_shot(c: Compress) -> impl FnMut(&[u8]) -> Vec<u8> {
+        move |msg| {
+            let mut h = Sha256::with_compress(c);
+            h.update(msg);
+            h.finalize().to_vec()
+        }
+    }
+
+    #[test]
+    fn shavs_short_messages() {
+        for (name, c) in variants() {
+            crate::shavs::check_short(&crate::shavs::SHA256, name, one_shot(c));
+        }
+    }
+
+    #[test]
+    fn shavs_long_messages() {
+        for (name, c) in variants() {
+            crate::shavs::check_long(&crate::shavs::SHA256, name, one_shot(c));
+        }
+    }
+
+    #[test]
+    fn shavs_monte_carlo() {
+        for (name, c) in variants() {
+            crate::shavs::check_monte(&crate::shavs::SHA256, name, one_shot(c));
+        }
+    }
+
     #[test]
     fn many_small_updates_match_sha2() {
         let buf = data(100_000);

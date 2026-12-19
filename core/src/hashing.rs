@@ -285,6 +285,46 @@ mod tests {
         }
     }
 
+    const SHAVS: [(Algo, &crate::shavs::Vectors); 3] = [
+        (Algo::Sha1, &crate::shavs::SHA1),
+        (Algo::Sha256, &crate::shavs::SHA256),
+        (Algo::Sha512, &crate::shavs::SHA512),
+    ];
+
+    /// `algo`'s digest of `msg` through [`hash_with`].
+    fn pipeline(algo: Algo) -> impl FnMut(&[u8]) -> Vec<u8> {
+        move |msg| {
+            let got = Mutex::new(None);
+            hash_with(msg, &[algo], |_, h| *got.lock().unwrap() = Some(h)).unwrap();
+            got.into_inner().unwrap().expect("digest published")
+        }
+    }
+
+    #[test]
+    fn shavs_short_messages() {
+        for (algo, v) in SHAVS {
+            crate::shavs::check_short(v, "hash_with", pipeline(algo));
+        }
+    }
+
+    #[test]
+    fn shavs_long_messages() {
+        for (algo, v) in SHAVS {
+            crate::shavs::check_long(v, "hash_with", pipeline(algo));
+        }
+    }
+
+    #[test]
+    fn shavs_monte_carlo() {
+        for (algo, v) in SHAVS {
+            crate::shavs::check_monte(v, "Algo::hasher", |msg| {
+                let mut h = algo.hasher();
+                h.update(msg);
+                h.finish()
+            });
+        }
+    }
+
     #[test]
     fn read_error_publishes_nothing() {
         struct Fails(usize);

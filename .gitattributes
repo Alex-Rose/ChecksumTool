@@ -61,3 +61,6 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+# NIST test vectors: kept byte-identical to the published files.
+*.rsp -text -whitespace
